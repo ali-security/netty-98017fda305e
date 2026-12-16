@@ -18,6 +18,7 @@ package io.netty.handler.codec.http;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.DecoderException;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HttpServerCodecTest {
@@ -298,7 +300,7 @@ public class HttpServerCodecTest {
             assertTrue(ch.writeOutbound(resp));
             ByteBuf buf = ch.readOutbound();
             String encoded = buf.toString(CharsetUtil.US_ASCII);
-            assertTrue("GET response at position " + i + " should contain body", encoded.contains("ok"));
+            assertTrue(encoded.contains("ok"), "GET response at position " + i + " should contain body");
             buf.release();
         }
 
@@ -310,11 +312,11 @@ public class HttpServerCodecTest {
 
         ByteBuf buf = ch.readOutbound();
         String encoded = buf.toString(CharsetUtil.US_ASCII);
-        assertTrue("HEAD response should be 200 OK", encoded.contains("HTTP/1.1 200 OK"));
+        assertTrue(encoded.contains("HTTP/1.1 200 OK"), "HEAD response should be 200 OK");
         buf.release();
 
         buf = ch.readOutbound();
-        assertFalse("HEAD response body should be empty in overflow scenario", buf.isReadable());
+        assertFalse(buf.isReadable(), "HEAD response body should be empty in overflow scenario");
         buf.release();
 
         assertFalse(ch.finishAndReleaseAll());
@@ -340,7 +342,7 @@ public class HttpServerCodecTest {
 
         ByteBuf buf = ch.readOutbound();
         String encoded = buf.toString(CharsetUtil.US_ASCII);
-        assertTrue("GET response should contain body", encoded.contains("hello"));
+        assertTrue(encoded.contains("hello"), "GET response should contain body");
         assertTrue(encoded.contains("content-length: 5"));
         buf.release();
 
@@ -372,7 +374,7 @@ public class HttpServerCodecTest {
 
         ByteBuf buf = ch.readOutbound();
         String encoded = buf.toString(CharsetUtil.US_ASCII);
-        assertTrue("POST response should contain body", encoded.contains("result"));
+        assertTrue(encoded.contains("result"), "POST response should contain body");
         buf.release();
 
         assertFalse(ch.finishAndReleaseAll());
@@ -416,7 +418,7 @@ public class HttpServerCodecTest {
             assertTrue(ch.writeOutbound(resp));
             ByteBuf buf = ch.readOutbound();
             String encoded = buf.toString(CharsetUtil.US_ASCII);
-            assertTrue("GET response at position " + i + " should contain body", encoded.contains("ok"));
+            assertTrue(encoded.contains("ok"), "GET response at position " + i + " should contain body");
             buf.release();
         }
 
@@ -430,7 +432,7 @@ public class HttpServerCodecTest {
         buf.release();
 
         buf = ch.readOutbound();
-        assertFalse("HEAD response from overflow queue body should be empty", buf.isReadable());
+        assertFalse(buf.isReadable(), "HEAD response from overflow queue body should be empty");
         buf.release();
 
         assertFalse(ch.finishAndReleaseAll());
@@ -451,7 +453,7 @@ public class HttpServerCodecTest {
         ByteBuf buf = ch.readOutbound();
         assertNotNull(buf);
         String encoded = buf.toString(CharsetUtil.US_ASCII);
-        assertTrue("Response body should be present even without prior request", encoded.contains("data"));
+        assertTrue(encoded.contains("data"), "Response body should be present even without prior request");
         buf.release();
 
         ch.finishAndReleaseAll();
@@ -572,6 +574,45 @@ public class HttpServerCodecTest {
         buf.release();
 
         assertFalse(ch.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testMaxPipelineDepthLimited() {
+        HttpServerCodec codec = new HttpServerCodec(new HttpDecoderConfig(), 2);
+        EmbeddedChannel ch = new EmbeddedChannel(codec);
+
+        ByteBuf request = Unpooled.copiedBuffer(
+                "GET / HTTP/1.1\r\nHost: netty.io\r\nContent-Length: 0\r\n\r\n", CharsetUtil.US_ASCII);
+        try {
+            assertTrue(ch.writeInbound(request.retainedDuplicate()));
+            HttpRequest req = ch.readInbound();
+            LastHttpContent content = ch.readInbound();
+            content.release();
+            assertTrue(ch.writeInbound(request.retainedDuplicate()));
+            req = ch.readInbound();
+            content = ch.readInbound();
+            content.release();
+
+            assertThrows(DecoderException.class, () -> ch.writeInbound(request.retainedDuplicate()));
+
+            // This one will be just discarded
+            assertFalse(ch.writeInbound(
+                request.retainedDuplicate()));
+
+            // Writing the response will close the channel.
+            assertTrue(ch.writeOutbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)));
+            ReferenceCountUtil.release(ch.readOutbound());
+
+            assertFalse(ch.isActive());
+        } finally {
+            request.release();
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testMaxPipelineDepthMustBePositive() {
+        assertThrows(IllegalArgumentException.class, () -> new HttpServerCodec(new HttpDecoderConfig(), 0));
     }
 
     private static ByteBuf prepareDataChunk(int size) {
